@@ -1,17 +1,17 @@
 "use client";
 import { useState, useRef } from "react";
 import { db } from "@/lib/firebase";
-import { collection, addDoc } from "firebase/firestore";
+import { collection, writeBatch, doc } from "firebase/firestore";
 
 // ---- Tipos das linhas parseadas ----
 interface LinhaM { nome: string; telefone: string }
 interface LinhaI { nome: string; quantidade: string; categoria: string }
 
-// ---- Parse CSV simples (vírgula ou ponto-e-vírgula) ----
+// ---- Parse CSV simples (vírgula, ponto-e-vírgula ou tab) ----
 function parseCSV(texto: string): string[][] {
   return texto
     .split(/\r?\n/)
-    .map((linha) => linha.split(/[,;]/).map((c) => c.trim().replace(/^"|"$/g, "")))
+    .map((linha) => linha.split(/[,;\t]/).map((c) => c.trim().replace(/^"|"$/g, "")))
     .filter((l) => l.some((c) => c.length > 0));
 }
 
@@ -22,7 +22,6 @@ function isHeader(linha: string[]): boolean {
 }
 
 // ---- Normaliza categoria ----
-const CATS = ["Comida", "Bebida", "Decoração", "Utensílios", "Equipamento"];
 function normalizarCategoria(raw: string): string {
   const r = raw.toLowerCase();
   if (r.includes("comida") || r.includes("alimento") || r.includes("food")) return "Comida";
@@ -65,10 +64,26 @@ async function lerExcel(file: File): Promise<string[][]> {
   return data.filter((l) => l.some((c) => String(c ?? "").trim()));
 }
 
-// ---- Lê CSV ----
-async function lerCSV(file: File): Promise<string[][]> {
+// ---- Lê qualquer arquivo de texto ----
+async function lerTexto(file: File): Promise<string[][]> {
   const texto = await file.text();
   return parseCSV(texto);
+}
+
+// ---- Importa em lotes de 500 (limite do Firestore batch) ----
+async function importarEmLote(
+  colecao: string,
+  documentos: object[]
+): Promise<void> {
+  const TAMANHO_LOTE = 400;
+  for (let i = 0; i < documentos.length; i += TAMANHO_LOTE) {
+    const lote = writeBatch(db);
+    const fatia = documentos.slice(i, i + TAMANHO_LOTE);
+    for (const dado of fatia) {
+      lote.set(doc(collection(db, colecao)), dado);
+    }
+    await lote.commit();
+  }
 }
 
 // ======== Componente ========
@@ -94,10 +109,12 @@ export default function ImportarDados() {
     setMsg("Lendo arquivo…");
     try {
       let linhas: string[][];
-      if (file.name.endsWith(".xlsx") || file.name.endsWith(".xls")) {
+      const nome = file.name.toLowerCase();
+      if (nome.endsWith(".xlsx") || nome.endsWith(".xls")) {
         linhas = await lerExcel(file);
       } else {
-        linhas = await lerCSV(file);
+        // CSV, TXT, ou qualquer texto
+        linhas = await lerTexto(file);
       }
       gerarPreview(linhas);
     } catch (e) {
@@ -108,6 +125,7 @@ export default function ImportarDados() {
 
   function processarTexto() {
     if (!texto.trim()) return;
+    // Suporta nomes simples (um por linha, sem separador)
     const linhas = parseCSV(texto);
     gerarPreview(linhas);
   }
@@ -116,7 +134,7 @@ export default function ImportarDados() {
     const parsed = tipo === "membros" ? parsearMembros(linhas) : parsearItens(linhas);
     if (parsed.length === 0) {
       setStatus("erro");
-      setMsg("Nenhuma linha válida encontrada.");
+      setMsg("Nenhuma linha válida encontrada. Verifique o formato.");
       return;
     }
     setPreview(parsed as any);
@@ -131,32 +149,28 @@ export default function ImportarDados() {
 
     try {
       if (tipo === "membros") {
-        const col = collection(db, "membros");
-        for (const m of preview as LinhaM[]) {
-          await addDoc(col, {
-            nome: m.nome,
-            telefone: m.telefone,
-            convidados: [],
-            criadoEm: new Date().toISOString(),
-            lgpdConsentimento: false,
-            lgpdConsentidoEm: null,
-            solicitacaoRemocao: false,
-            solicitacaoRemocaoEm: null,
-            importado: true,
-          });
-        }
+        const docs = (preview as LinhaM[]).map((m) => ({
+          nome: m.nome,
+          telefone: m.telefone,
+          convidados: [],
+          criadoEm: new Date().toISOString(),
+          lgpdConsentimento: false,
+          lgpdConsentidoEm: null,
+          solicitacaoRemocao: false,
+          solicitacaoRemocaoEm: null,
+          importado: true,
+        }));
+        await importarEmLote("membros", docs);
       } else {
-        const col = collection(db, "itens");
-        for (const i of preview as LinhaI[]) {
-          await addDoc(col, {
-            nome: i.nome,
-            quantidade: i.quantidade,
-            categoria: i.categoria,
-            reservadoPor: null,
-            reservadoPorNome: null,
-            reservadoEm: null,
-          });
-        }
+        const docs = (preview as LinhaI[]).map((i) => ({
+          nome: i.nome,
+          quantidade: i.quantidade,
+          categoria: i.categoria,
+          reservadoPor: null,
+          reservadoPorNome: null,
+          reservadoEm: null,
+        }));
+        await importarEmLote("itens", docs);
       }
 
       setStatus("ok");
@@ -170,8 +184,8 @@ export default function ImportarDados() {
     }
   }
 
-  const exemploMembro = `Nome,Telefone\nJoão Silva,11999990001\nMaria Santos,11999990002\nPedro Lima,`;
-  const exemploItem = `Item,Quantidade,Categoria\nBolo de milho,2 unidades,Comida\nRefrigerante,10L,Bebida\nBandeirinha,—,Decoração`;
+  const exemploMembro = `João Silva\nMaria Santos\nPedro Lima\n\nou com telefone:\nJoão Silva, 11999990001`;
+  const exemploItem = `Bolo de milho, 2 unidades, Comida\nRefrigerante, 10L, Bebida\nBandeirinha, —, Decoração`;
 
   return (
     <div>
@@ -202,8 +216,8 @@ export default function ImportarDados() {
           {tipo === "membros" ? exemploMembro : exemploItem}
         </pre>
         <p className="mt-1 text-gray-400">
-          Aceita CSV, Excel (.xlsx) ou texto colado. Separador: vírgula ou ponto-e-vírgula. Cabeçalho é opcional.
-          {tipo === "membros" && " Telefone é opcional."}
+          Aceita CSV, Excel (.xlsx), TXT ou texto colado. Separador: vírgula, ponto-e-vírgula ou tab.
+          {tipo === "membros" && " Para nomes simples, um por linha é suficiente."}
           {tipo === "itens" && " Categoria e Quantidade são opcionais."}
         </p>
       </div>
@@ -238,8 +252,8 @@ export default function ImportarDados() {
         >
           <p className="text-3xl mb-2">📂</p>
           <p className="text-sm font-semibold text-gray-700">Clique ou arraste o arquivo aqui</p>
-          <p className="text-xs text-gray-400 mt-1">CSV ou Excel (.xlsx, .xls)</p>
-          <input ref={inputRef} type="file" accept=".csv,.xlsx,.xls,.txt" className="hidden"
+          <p className="text-xs text-gray-400 mt-1">CSV, TXT ou Excel (.xlsx, .xls)</p>
+          <input ref={inputRef} type="file" accept=".csv,.xlsx,.xls,.txt,text/plain,text/csv" className="hidden"
             onChange={(e) => { const f = e.target.files?.[0]; if (f) processarArquivo(f); }} />
         </div>
       )}
@@ -251,9 +265,9 @@ export default function ImportarDados() {
             value={texto}
             onChange={(e) => setTexto(e.target.value)}
             placeholder={tipo === "membros"
-              ? "João Silva, 11999990001\nMaria Santos\nPedro Lima, 11999990003"
-              : "Bolo de milho, 2 unidades, Comida\nRefrigerante, 10L, Bebida\nBandeirinha, -, Decoração"}
-            rows={6}
+              ? "João Silva\nMaria Santos\nPedro Lima"
+              : "Bolo de milho, 2 unidades, Comida\nRefrigerante, 10L, Bebida"}
+            rows={8}
             className="w-full border border-amber-200 rounded-xl px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-amber-400 resize-none"
           />
           <button onClick={processarTexto} disabled={!texto.trim()}
