@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Festa Junina 2025",
+  title: "Festa Junina 2026",
   description: "App de coordenação da festa junina",
 };
 

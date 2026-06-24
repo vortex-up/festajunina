@@ -46,7 +46,7 @@ export default function Home() {
                     style={{ textShadow: "0 2px 8px rgba(0,0,0,0.7), 0 0 20px rgba(251,191,36,0.5)" }}>
                   🌽 Festa Junina
                 </h1>
-                <p className="text-yellow-400 text-lg font-bold">2025 🎆</p>
+                <p className="text-yellow-400 text-lg font-bold">2026 🎆</p>
                 <p className="text-amber-300 text-xs mt-1 opacity-80">Coordenação em tempo real</p>
                 <div className="flex justify-center mt-2"><Fogueira /></div>
               </div>
@@ -102,7 +102,7 @@ export default function Home() {
         </div>
 
         <div className="pb-24 text-center">
-          <p className="text-amber-700 text-xs opacity-60">🌽 Arraiá 2025 — feito com muito forró 🎶</p>
+          <p className="text-amber-700 text-xs opacity-60">🌽 Arraiá 2026 — feito com muito forró 🎶</p>
         </div>
       </main>
 
